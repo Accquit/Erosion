@@ -63,7 +63,7 @@ export function humanDensity(nx, ny) {
     [0.00, 0.040],
     [0.10, 0.057],
     [0.18, 0.033],
-    [0.24, 0.024],  // neck — wider than before for vertical continuity
+    [0.24, 0.030],  // neck — wider for vertical continuity (was 0.024)
     [0.34, 0.092],  // shoulders — broader for structural weight
     [0.46, 0.074],  // upper chest — substantial core mass
     [0.57, 0.058],  // waist
@@ -109,7 +109,39 @@ export function humanDensity(nx, ny) {
   const edgeRatio = dx / halfWidth;
   const edgeSoftening = 1 - edgeRatio * edgeRatio * 0.55;
 
-  return coreDensity * vertWeight * edgeSoftening;
+  let density = coreDensity * vertWeight * edgeSoftening;
+
+  // ── Vertical spine connector ───────────────────────────────────────────────
+  // A narrow extra-density Gaussian running along the central vertical axis
+  // from the base of the head through the upper chest. This is not anatomy —
+  // it's a probability boost that ensures the vertical column never has a
+  // perceptible gap even where the width envelope narrows at the neck.
+  //
+  // The brain uses vertical continuity as a primary cue for 'is this one thing?'
+  // Without this boost, the narrow neck makes the head feel detached.
+  // With it: the figure reads as a single vertical mass despite width variation.
+  if (t > 0.12 && t < 0.46) {
+    // Narrow central Gaussian: sigma=0.018, so significant only within ~0.036 of center
+    const spineGauss = Math.exp(-(dx * dx) / (2 * 0.018 * 0.018));
+    // Taper at top (t=0.12–0.20) and bottom (t=0.38–0.46) of connector region
+    const spineTop = t < 0.20 ? (t - 0.12) / 0.08 : 1.0;
+    const spineBot = t > 0.38 ? 1.0 - (t - 0.38) / 0.08 : 1.0;
+    const connectorBoost = spineGauss * spineTop * spineBot * 0.28;
+    density = Math.min(1.0, density + connectorBoost);
+  }
+
+  // ── Upper chest coherence boost ───────────────────────────────────────────
+  // The upper chest (t=0.32–0.50) is where the figure's structural identity
+  // concentrates most strongly. A very small extra density boost near the
+  // centerline reinforces the sense of mass there without adding any shape.
+  if (t > 0.30 && t < 0.52 && dx < 0.055) {
+    const chestGauss = Math.exp(-(dx * dx) / (2 * 0.038 * 0.038));
+    const chestTaper = (t < 0.38 ? (t - 0.30) / 0.08 : 1.0) *
+                       (t > 0.44 ? 1.0 - (t - 0.44) / 0.08 : 1.0);
+    density = Math.min(1.0, density + chestGauss * chestTaper * 0.12);
+  }
+
+  return density;
 }
 
 // ─── Smooth Curve Interpolation ───────────────────────────────────────────────

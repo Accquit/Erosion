@@ -330,27 +330,55 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
       const jX = noise2d(p.phaseX + nt,          p.phaseY       ) * turbScale;
       const jY = noise2d(p.phaseX,          p.phaseY + nt * 0.63) * turbScale * 0.75;
 
-      // ── Cohesion breathing ──────────────────────────────────────────
-      // The figure is not static — it microscopically tightens and loosens
-      // around each particle's anchor. Not visible motion, just unstable
-      // stillness: the subconscious reads it as "trying to hold together."
+      // ── Localized structural stress ─────────────────────────────────
+      // A structure under load is never perfectly still. Different regions
+      // experience different levels of cohesion strain simultaneously.
+      // Individual particles oscillate within their regional stress context.
       //
-      // Implementation: a very slow noise field sampled per-particle.
-      // When breath > 0: particle is pulled fractionally toward its anchor.
-      // When breath < 0: particle is fractionally repelled from anchor.
-      // Scale is tiny (~0.0006 max) — below the threshold of conscious perception.
-      // Active only while structure is largely intact (progress < 0.35).
+      // Two independent noise layers:
+      //   Regional: slow, position-based — drifting stress zones across figure
+      //   Micro:    faster, phase-based — per-particle instability
+      //
+      // CRITICAL FIX from previous version: displacement is now ABSOLUTE
+      // (not relative to anchor-target delta which was 0 when progress=0).
+      // The stress is a direct positional perturbation from the target position.
+      //
+      // Total scale: ~0.0005–0.0009 normalized — sub-pixel at most screen sizes.
+      // Fades entirely as erosion begins (progress > 0.40).
       let bX = 0, bY = 0;
-      if (progress < 0.35) {
-        // Each particle has unique slow-varying noise independent of turbulence
-        // (uses phaseX/Y offset so it doesn't share values with turbulence noise)
-        const bt = tSec * 0.0038;
-        const breath = noise2d(p.phaseX * 0.018 + bt, p.phaseY * 0.018 + bt * 0.71);
-        // Strength fades as erosion begins (progress=0: full, progress=0.35: zero)
-        const breathStr = 0.00062 * (1 - progress / 0.35);
-        // Direction: toward anchor when breath>0, away when breath<0
-        bX = (p.ox - targetNx) * breath * breathStr * 14;
-        bY = (p.oy - targetNy) * breath * breathStr * 14;
+      if (progress < 0.40) {
+        const fade = 1.0 - progress / 0.40; // 1.0 at intact, 0.0 at erosion start
+
+        // ── Layer 1: Regional stress (slow, position-based) ────────────
+        // Samples noise at the ANCHOR position (p.ox, p.oy), not per-particle
+        // phase values. This means spatially adjacent particles share similar
+        // stress state, creating coherent regional "stressed" and "calm" zones
+        // that slowly drift over time (~0.003 Hz).
+        // When two adjacent particles are both slightly displaced in the same
+        // direction, the region reads as "strained" to the subconscious.
+        const rt = tSec * 0.0031;
+        const rX = noise2d(p.ox * 9.0 + rt,        p.oy * 9.0 + rt * 0.58) * 0.00048;
+        const rY = noise2d(p.ox * 9.0 + rt * 0.73, p.oy * 9.0 + rt        ) * 0.00036;
+
+        // ── Layer 2: Micro-instability (faster, per-particle) ──────────
+        // Each particle has unique instability driven by its phase values.
+        // Higher frequency than regional layer (~0.016 Hz) but much smaller
+        // amplitude. Creates the sense of individual particles being unable
+        // to perfectly hold position — statistical assembly under strain.
+        const mt = tSec * 0.016;
+        const mX = noise2d(p.phaseX * 0.038 + mt,        p.phaseY * 0.038        ) * 0.00022;
+        const mY = noise2d(p.phaseX * 0.038,        p.phaseY * 0.038 + mt * 0.79) * 0.00016;
+
+        // ── Regional stress modulates micro amplitude ──────────────────
+        // In high-stress regions (large regional displacement), micro-
+        // instability is slightly amplified — particles in strained regions
+        // oscillate more. In calm regions, micro-instability is damped.
+        // This is the key to "localized cohesion stress" — it's not uniform.
+        const stressMag = Math.sqrt(rX * rX + rY * rY) / 0.00060; // 0-1 approx
+        const microScale = 1.0 + stressMag * 0.55;
+
+        bX = (rX + mX * microScale) * fade;
+        bY = (rY + mY * microScale) * fade;
       }
 
       p.nx = targetNx + jX + bX;
