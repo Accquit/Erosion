@@ -208,9 +208,10 @@ function buildParticles(state) {
   }
 
   // ── Ambient Environmental Residue ───────────────────────────────────────
-  // 12% of budget — sparse full-canvas dust that predates and outlasts the figure.
+  // 9% of budget — sparse full-canvas dust that predates and outlasts the figure.
+  // Reduced from 12% so more particles go to the figure for structural density.
   // Does NOT participate in structural failure. Very low opacity.
-  const ambientCount = Math.floor(totalBudget * 0.12);
+  const ambientCount = Math.floor(totalBudget * 0.09);
   for (let i = 0; i < ambientCount; i++) {
     const ox = random();                               // call 1
     const oy = random();                               // call 2
@@ -329,8 +330,31 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
       const jX = noise2d(p.phaseX + nt,          p.phaseY       ) * turbScale;
       const jY = noise2d(p.phaseX,          p.phaseY + nt * 0.63) * turbScale * 0.75;
 
-      p.nx = targetNx + jX;
-      p.ny = targetNy + jY;
+      // ── Cohesion breathing ──────────────────────────────────────────
+      // The figure is not static — it microscopically tightens and loosens
+      // around each particle's anchor. Not visible motion, just unstable
+      // stillness: the subconscious reads it as "trying to hold together."
+      //
+      // Implementation: a very slow noise field sampled per-particle.
+      // When breath > 0: particle is pulled fractionally toward its anchor.
+      // When breath < 0: particle is fractionally repelled from anchor.
+      // Scale is tiny (~0.0006 max) — below the threshold of conscious perception.
+      // Active only while structure is largely intact (progress < 0.35).
+      let bX = 0, bY = 0;
+      if (progress < 0.35) {
+        // Each particle has unique slow-varying noise independent of turbulence
+        // (uses phaseX/Y offset so it doesn't share values with turbulence noise)
+        const bt = tSec * 0.0038;
+        const breath = noise2d(p.phaseX * 0.018 + bt, p.phaseY * 0.018 + bt * 0.71);
+        // Strength fades as erosion begins (progress=0: full, progress=0.35: zero)
+        const breathStr = 0.00062 * (1 - progress / 0.35);
+        // Direction: toward anchor when breath>0, away when breath<0
+        bX = (p.ox - targetNx) * breath * breathStr * 14;
+        bY = (p.oy - targetNy) * breath * breathStr * 14;
+      }
+
+      p.nx = targetNx + jX + bX;
+      p.ny = targetNy + jY + bY;
     }
 
     // ── Opacity ────────────────────────────────────────────────────────

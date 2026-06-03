@@ -17,9 +17,6 @@ export const AVG_LIFESPAN_SECONDS = 2_523_600_000; // 80yr * 365.25 * 24 * 3600
 //
 export function humanDensity(nx, ny) {
   // ── Normalize to figure-relative coordinates ──────────────────────────────
-  // Figure occupies roughly [0.38,0.62] horizontally, [0.15,0.70] vertically
-  // Map to figure-local space: cx=0, cy=0 = center of figure mass
-  const figCX = 0.500;
   const figTop = 0.168;   // top of head
   const figBot = 0.685;   // bottom of hip
   const figH   = figBot - figTop;
@@ -30,69 +27,87 @@ export function humanDensity(nx, ny) {
   // Outside vertical bounds entirely → zero
   if (t < -0.06 || t > 1.06) return 0;
 
-  // ── Width envelope: how wide is the figure at this vertical position ───────
-  // This is the key function — it defines the human silhouette as a smooth curve.
+  // ── Posture lean: spine centerline shifts with vertical position ───────────
+  // A standing figure is never perfectly vertical — weight shifts slightly,
+  // posture creates asymmetric lean. This is NOT anatomy — it's the implied
+  // center-of-gravity curve that the brain reads as "someone standing."
   //
-  // The shape:
-  //   t=0.00  head crown    — narrow, roughly 0.040 half-width
-  //   t=0.10  head mid      — slightly wider: 0.055
-  //   t=0.18  chin          — narrowing: 0.032
-  //   t=0.24  neck          — narrowest: 0.016
-  //   t=0.34  shoulders     — widens significantly: 0.085
-  //   t=0.50  mid torso     — slightly tapers: 0.060
-  //   t=0.63  waist         — slight narrowing: 0.050
-  //   t=0.76  hips          — slight flare: 0.062
-  //   t=1.00  legs crop     — tapers to zero
+  // Upper body (t=0.15 shoulder): shifts 0.006 left — slight left weight carry
+  // Mid torso (t=0.50):           shifts 0.002 left — torso gravitational center
+  // Lower body (t=0.75 hip):      shifts 0.003 right — hip counter-balance
+  //
+  // The result is a barely-perceptible S-lean. The viewer can't name it,
+  // but the brain registers "someone standing with weight."
+  let spineOffset;
+  if (t < 0.30) {
+    // Head/upper: lean slightly left
+    spineOffset = -0.005 * (t / 0.30);
+  } else if (t < 0.55) {
+    // Shoulder/chest: peak left lean then recovering
+    const f = (t - 0.30) / 0.25;
+    spineOffset = -0.005 + f * 0.007; // -0.005 → +0.002
+  } else {
+    // Lower: slight right counter-balance
+    const f = Math.min(1, (t - 0.55) / 0.25);
+    spineOffset = 0.002 + f * 0.003; // 0.002 → 0.005
+  }
+  const spineCX = 0.500 + spineOffset;
 
+  // ── Width envelope: how wide is the figure at this vertical position ───────
   // Control points (t, half-width-in-normalized-space)
+  // Key changes from previous version:
+  //   - neck wider (0.024 not 0.016) — prevents visible gap breaking continuity
+  //   - shoulders wider (0.092) — more structural mass at top of torso
+  //   - torso wider (0.072) — core column feels more present, less thin
   const pts = [
-    [0.00, 0.038],
-    [0.10, 0.054],
-    [0.18, 0.032],
-    [0.24, 0.016],  // neck pinch
-    [0.34, 0.085],  // shoulder spread
-    [0.45, 0.068],
-    [0.56, 0.055],  // waist
-    [0.68, 0.062],  // hips
-    [0.82, 0.040],  // upper leg crop — quickly taper
+    [0.00, 0.040],
+    [0.10, 0.057],
+    [0.18, 0.033],
+    [0.24, 0.024],  // neck — wider than before for vertical continuity
+    [0.34, 0.092],  // shoulders — broader for structural weight
+    [0.46, 0.074],  // upper chest — substantial core mass
+    [0.57, 0.058],  // waist
+    [0.68, 0.065],  // hips — slight flare
+    [0.82, 0.042],  // upper leg crop
     [1.00, 0.000],
   ];
 
-  // Catmull-Rom-style smooth interpolation through control points
   const halfWidth = smoothCurve(pts, t);
   if (halfWidth <= 0) return 0;
 
-  // Horizontal distance from figure centerline
-  const dx = Math.abs(nx - figCX);
+  // Horizontal distance from the posture-adjusted spine centerline
+  const dx = Math.abs(nx - spineCX);
 
   // ── Core density column ───────────────────────────────────────────────────
-  // Main probability: Gaussian falloff from centerline, envelope-controlled width
-  // sigma = half of the half-width (so density is ~0.6 at the boundary)
-  const sigma = halfWidth * 0.85;
+  // sigma increased from 0.85 → 1.05: denser core, particles concentrate more
+  // at the structural center rather than being uniformly spread to the edge.
+  // This gives the figure a sense of internal mass, not just silhouette.
+  const sigma = halfWidth * 1.05;
   if (sigma < 0.001) return 0;
   const coreDensity = Math.exp(-(dx * dx) / (2 * sigma * sigma));
 
   // ── Vertical density variation ─────────────────────────────────────────────
-  // Denser in the mid-torso region (chest/abdomen), slightly thinner at head.
-  // Head reads as "lighter presence" — mass is in the body.
+  // Torso holds at full density longer before tapering.
+  // Head region starts stronger (0.78 → 1.0 not 0.72 → 1.0) — more presence.
   let vertWeight;
-  if (t < 0.22) {
-    // Head region: moderate density
-    vertWeight = 0.72 + t * (1.0 - 0.72) / 0.22;
-  } else if (t < 0.60) {
-    // Torso: full density
+  if (t < 0.20) {
+    // Head: builds from 0.78 to full — less "ghostly" at the top
+    vertWeight = 0.78 + t * (1.0 - 0.78) / 0.20;
+  } else if (t < 0.66) {
+    // Torso/shoulder/waist: full density — the body's structural middle holds
     vertWeight = 1.0;
   } else {
-    // Lower body: gradual taper
-    vertWeight = 1.0 - (t - 0.60) * 1.25;
+    // Lower body: taper — but less aggressively than before
+    vertWeight = 1.0 - (t - 0.66) * 1.15;
   }
   vertWeight = Math.max(0, vertWeight);
 
   // ── Boundary softening ─────────────────────────────────────────────────────
-  // Particles right at the edge of the envelope are much less probable.
-  // Creates soft, atmospheric boundary instead of hard edge.
-  const edgeRatio = dx / halfWidth; // 0 = center, 1 = at edge
-  const edgeSoftening = 1 - edgeRatio * edgeRatio * 0.4;
+  // Stronger softening (0.4 → 0.55): boundary particles are less probable,
+  // making the core feel denser and more concentrated relative to edges.
+  // The figure reads as having INTERNAL MASS, not just an outline.
+  const edgeRatio = dx / halfWidth;
+  const edgeSoftening = 1 - edgeRatio * edgeRatio * 0.55;
 
   return coreDensity * vertWeight * edgeSoftening;
 }
