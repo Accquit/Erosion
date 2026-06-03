@@ -1,5 +1,5 @@
 import { loadState, saveState, saveLastSeen } from './state.js';
-import { setSeed, classifyGap, calcGapErosion, getErosionFactor, random, gaussRand } from './math.js';
+import { setSeed, classifyGap, calcGapErosion, getErosionFactor } from './math.js';
 import { initAudio, startAudio, setGapModeAudio, triggerIrreversibleAudio } from './audio.js';
 import { initCanvas, renderFrame } from './canvas.js';
 
@@ -24,11 +24,12 @@ function bootstrap() {
   state.gapErosion = Math.min(state.gapErosion + damage, 0.4); // cap at 40%
   state.visitCount += 1;
   
-  // Add memory scars organically
-  const nScars = 4 + Math.floor(random() * 3);
-  const newScars = Array.from({length: nScars}, () => ({ 
-    x: Math.max(0, Math.min(1, gaussRand(0.5, 0.2))), 
-    y: Math.max(0, Math.min(1, gaussRand(0.42, 0.25))) 
+  // Add memory scars — genuinely random per session (not seeded).
+  // Scars are external events that accumulate over time, not structural.
+  const nScars = 4 + Math.floor(Math.random() * 3);
+  const newScars = Array.from({ length: nScars }, () => ({
+    x: Math.max(0.1, Math.min(0.9, 0.5 + (Math.random() - 0.5) * 0.5)),
+    y: Math.max(0.1, Math.min(0.9, 0.42 + (Math.random() - 0.5) * 0.6)),
   }));
   state.scars = [...state.scars, ...newScars];
   
