@@ -1,76 +1,206 @@
 export const AVG_LIFESPAN_SECONDS = 2_523_600_000; // 80yr * 365.25 * 24 * 3600
 
-// ─── Anatomical Zones ──────────────────────────────────────────────────────────
-// The human figure is defined as a collection of overlapping elliptic zones.
-// Each zone has:
-//   cx, cy  — center as fraction of viewport (0-1)
-//   rx, ry  — radii as fraction of viewport
-//   density — relative particle count weight
-//   erodeOrder — ef value when structural failure BEGINS (0=first, 1=last)
-//   failDx/Dy  — normalized drift direction when structure collapses
+// ─── Continuous Human Density Field ───────────────────────────────────────────
 //
-// Erosion order reasoning:
-//   Arms (extremities) fail first — periphery dissolves
-//   Shoulders droop next — posture weakens
-//   Head loses boundary — identity failing
-//   Neck severs — structural connector gone
-//   Core (chest/abdomen/waist) holds last — the body's mass center is the last to go
+// Instead of discrete anatomical zones (which produce blob assemblies),
+// we define a SINGLE continuous density function over normalized [0,1]² space.
 //
-export const ZONES = [
-  // ── Head ─────────────────────────────────────────────────────────────────
-  // Slightly off-center to feel less perfect, head tilts subtly
-  { id: 'head',      cx: 0.499, cy: 0.208, rx: 0.054, ry: 0.068, density: 10,
-    erodeOrder: 0.55, failDx:  0.000, failDy: -0.20 },
+// The function evaluates the probability that any given point belongs to the
+// figure — using smooth mathematical operations, not geometric shapes.
+//
+// The result: a coherent mass that reads as human without having visible parts.
+// Density is highest in the body's vertical core, tapers naturally at extremities,
+// and has just enough lateral variation to imply shoulders and slight hip mass.
+//
+// nx ∈ [0,1], ny ∈ [0,1]
+// Returns: density in [0, 1] — 0 means "outside the figure"
+//
+export function humanDensity(nx, ny) {
+  // ── Normalize to figure-relative coordinates ──────────────────────────────
+  // Figure occupies roughly [0.38,0.62] horizontally, [0.15,0.70] vertically
+  // Map to figure-local space: cx=0, cy=0 = center of figure mass
+  const figCX = 0.500;
+  const figTop = 0.168;   // top of head
+  const figBot = 0.685;   // bottom of hip
+  const figH   = figBot - figTop;
 
-  // ── Neck ──────────────────────────────────────────────────────────────────
-  // Narrow connector — visually creates the crucial head-shoulder negative space
-  { id: 'neck',      cx: 0.500, cy: 0.284, rx: 0.018, ry: 0.030, density:  5,
-    erodeOrder: 0.60, failDx:  0.000, failDy: -0.08 },
+  // Vertical parameter t: 0 = top of head, 1 = bottom of figure
+  const t = (ny - figTop) / figH;
 
-  // ── Shoulders ─────────────────────────────────────────────────────────────
-  // Asymmetric: right shoulder (viewer's left) slightly higher — more human
-  { id: 'lshoulder', cx: 0.403, cy: 0.332, rx: 0.052, ry: 0.030, density:  7,
-    erodeOrder: 0.38, failDx: -0.16, failDy:  0.13 },
-  { id: 'rshoulder', cx: 0.597, cy: 0.327, rx: 0.052, ry: 0.030, density:  7,
-    erodeOrder: 0.35, failDx:  0.18, failDy:  0.15 },
+  // Outside vertical bounds entirely → zero
+  if (t < -0.06 || t > 1.06) return 0;
 
-  // ── Chest ─────────────────────────────────────────────────────────────────
-  // Widest zone, densest — the body's anchor point, last visible structure
-  { id: 'chest',     cx: 0.500, cy: 0.392, rx: 0.070, ry: 0.062, density: 10,
-    erodeOrder: 0.78, failDx:  0.018, failDy:  0.04 },
+  // ── Width envelope: how wide is the figure at this vertical position ───────
+  // This is the key function — it defines the human silhouette as a smooth curve.
+  //
+  // The shape:
+  //   t=0.00  head crown    — narrow, roughly 0.040 half-width
+  //   t=0.10  head mid      — slightly wider: 0.055
+  //   t=0.18  chin          — narrowing: 0.032
+  //   t=0.24  neck          — narrowest: 0.016
+  //   t=0.34  shoulders     — widens significantly: 0.085
+  //   t=0.50  mid torso     — slightly tapers: 0.060
+  //   t=0.63  waist         — slight narrowing: 0.050
+  //   t=0.76  hips          — slight flare: 0.062
+  //   t=1.00  legs crop     — tapers to zero
 
-  // ── Upper Arms ────────────────────────────────────────────────────────────
-  // Vertical ellipses hanging from shoulder mass — begin detaching early
-  { id: 'larm_u',    cx: 0.368, cy: 0.418, rx: 0.024, ry: 0.060, density:  5,
-    erodeOrder: 0.28, failDx: -0.22, failDy:  0.10 },
-  { id: 'rarm_u',    cx: 0.632, cy: 0.412, rx: 0.024, ry: 0.060, density:  5,
-    erodeOrder: 0.25, failDx:  0.24, failDy:  0.12 },
+  // Control points (t, half-width-in-normalized-space)
+  const pts = [
+    [0.00, 0.038],
+    [0.10, 0.054],
+    [0.18, 0.032],
+    [0.24, 0.016],  // neck pinch
+    [0.34, 0.085],  // shoulder spread
+    [0.45, 0.068],
+    [0.56, 0.055],  // waist
+    [0.68, 0.062],  // hips
+    [0.82, 0.040],  // upper leg crop — quickly taper
+    [1.00, 0.000],
+  ];
 
-  // ── Lower Arms ────────────────────────────────────────────────────────────
-  // First to fail — the furthest extremities scatter away earliest
-  { id: 'larm_l',    cx: 0.345, cy: 0.522, rx: 0.019, ry: 0.062, density:  4,
-    erodeOrder: 0.12, failDx: -0.28, failDy:  0.22 },
-  { id: 'rarm_l',    cx: 0.655, cy: 0.516, rx: 0.019, ry: 0.062, density:  4,
-    erodeOrder: 0.10, failDx:  0.30, failDy:  0.24 },
+  // Catmull-Rom-style smooth interpolation through control points
+  const halfWidth = smoothCurve(pts, t);
+  if (halfWidth <= 0) return 0;
 
-  // ── Abdomen ───────────────────────────────────────────────────────────────
-  { id: 'abdomen',   cx: 0.500, cy: 0.492, rx: 0.055, ry: 0.060, density:  9,
-    erodeOrder: 0.82, failDx:  0.000, failDy:  0.06 },
+  // Horizontal distance from figure centerline
+  const dx = Math.abs(nx - figCX);
 
-  // ── Waist ─────────────────────────────────────────────────────────────────
-  // Narrow — the last surviving connector between chest and hip
-  { id: 'waist',     cx: 0.500, cy: 0.570, rx: 0.040, ry: 0.028, density:  7,
-    erodeOrder: 0.87, failDx:  0.000, failDy:  0.05 },
+  // ── Core density column ───────────────────────────────────────────────────
+  // Main probability: Gaussian falloff from centerline, envelope-controlled width
+  // sigma = half of the half-width (so density is ~0.6 at the boundary)
+  const sigma = halfWidth * 0.85;
+  if (sigma < 0.001) return 0;
+  const coreDensity = Math.exp(-(dx * dx) / (2 * sigma * sigma));
 
-  // ── Hips ──────────────────────────────────────────────────────────────────
-  // Wider than waist, provides base mass / grounding — fails before core
-  { id: 'hip',       cx: 0.500, cy: 0.632, rx: 0.060, ry: 0.038, density:  6,
-    erodeOrder: 0.70, failDx:  0.000, failDy:  0.10 },
-];
+  // ── Vertical density variation ─────────────────────────────────────────────
+  // Denser in the mid-torso region (chest/abdomen), slightly thinner at head.
+  // Head reads as "lighter presence" — mass is in the body.
+  let vertWeight;
+  if (t < 0.22) {
+    // Head region: moderate density
+    vertWeight = 0.72 + t * (1.0 - 0.72) / 0.22;
+  } else if (t < 0.60) {
+    // Torso: full density
+    vertWeight = 1.0;
+  } else {
+    // Lower body: gradual taper
+    vertWeight = 1.0 - (t - 0.60) * 1.25;
+  }
+  vertWeight = Math.max(0, vertWeight);
 
-// Zone IDs that represent the structural core of the figure
-// These hold longest and are the last to become unreadable
-export const CORE_ZONES = new Set(['head', 'neck', 'chest', 'abdomen', 'waist']);
+  // ── Boundary softening ─────────────────────────────────────────────────────
+  // Particles right at the edge of the envelope are much less probable.
+  // Creates soft, atmospheric boundary instead of hard edge.
+  const edgeRatio = dx / halfWidth; // 0 = center, 1 = at edge
+  const edgeSoftening = 1 - edgeRatio * edgeRatio * 0.4;
+
+  return coreDensity * vertWeight * edgeSoftening;
+}
+
+// ─── Smooth Curve Interpolation ───────────────────────────────────────────────
+// Simple linear interpolation through a set of (t, v) control points.
+// Smooth enough for our purposes — not Catmull-Rom, but zero ringing.
+function smoothCurve(pts, t) {
+  t = Math.max(pts[0][0], Math.min(pts[pts.length - 1][0], t));
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [t0, v0] = pts[i];
+    const [t1, v1] = pts[i + 1];
+    if (t <= t1) {
+      const f = (t - t0) / (t1 - t0);
+      const sf = f * f * (3 - 2 * f); // smoothstep
+      return v0 + (v1 - v0) * sf;
+    }
+  }
+  return pts[pts.length - 1][1];
+}
+
+// ─── Erosion Timing from Position ─────────────────────────────────────────────
+//
+// Given a particle's normalized position (nx, ny), returns its erosion start
+// value (ef threshold when it begins to fail).
+//
+// Logic: periphery fails first, core fails last.
+// "Periphery" = far from vertical centerline AND far from body's center of mass.
+//
+// This replaces zone.erodeOrder — timing is derived from position, not zone label.
+//
+export function erodeOrderFromPosition(nx, ny) {
+  const figCX = 0.500;
+  const figCY = 0.430; // body's center of mass (slightly below mid-torso)
+  const figTop = 0.168;
+  const figBot = 0.685;
+
+  // Vertical parameter t (same as in humanDensity)
+  const t = (ny - figTop) / (figBot - figTop);
+
+  // Horizontal distance from centerline, normalized to shoulder width
+  const dxNorm = Math.abs(nx - figCX) / 0.085;
+
+  // Vertical distance from center of mass, normalized to figure height
+  const dyNorm = Math.abs(ny - figCY) / ((figBot - figTop) * 0.5);
+
+  // Peripherality: 0 = core, 1 = extreme periphery
+  // Weighted: horizontal displacement matters more than vertical
+  const peripherality = Math.min(1, dxNorm * 0.65 + dyNorm * 0.35);
+
+  // Head region gets its own timing (fails in middle, not early/late)
+  if (t < 0.22) {
+    // Head: fails mid-way through (after arms, before core chest)
+    return 0.48 + (1 - peripherality) * 0.12; // 0.48–0.60
+  }
+
+  // Neck pinch: treated like late-periphery (fails after head)
+  if (t < 0.30) {
+    return 0.58 + (1 - peripherality) * 0.08; // 0.58–0.66
+  }
+
+  // Main body (shoulders down):
+  // peripherality=1 → erodeOrder=0.08 (fails early)
+  // peripherality=0 → erodeOrder=0.85 (fails late)
+  const base = 0.08 + (1 - peripherality) * 0.77;
+
+  // Small asymmetric perturbation: makes left/right failure slightly different
+  // Uses nx directly (not abs) — right side of figure fails fractionally earlier
+  const asymm = (nx - figCX) * 0.04;
+
+  return Math.max(0.05, Math.min(0.90, base + asymm));
+}
+
+// ─── Failure Drift from Position ──────────────────────────────────────────────
+//
+// When a particle's structural zone fails, where does it drift?
+// Instead of per-zone failDx/failDy, we derive drift from position:
+// particles drift AWAY from the figure's center of mass.
+//
+export function failDriftFromPosition(nx, ny) {
+  const figCX = 0.500;
+  const figCY = 0.430;
+
+  const dx = nx - figCX;
+  const dy = ny - figCY;
+  const len = Math.sqrt(dx * dx + dy * dy) || 0.01;
+
+  // Normalize and scale: particles drift outward from COM
+  // Scale: 0.12–0.22 in normalized space (fairly large displacement)
+  const driftMag = 0.10 + (Math.abs(dx) / 0.085) * 0.10; // stronger for peripheral
+
+  return {
+    fdx: (dx / len) * driftMag,
+    fdy: (dy / len) * driftMag * 1.2 + 0.02, // slight downward bias (gravity)
+  };
+}
+
+// ─── Core Zone Test ──────────────────────────────────────────────────────────
+// A particle is "core" if it's near the figure's central vertical axis
+// and in the mid-body region. Core particles hold longest and dim permanently
+// on the irreversible event.
+export function isCorePosition(nx, ny) {
+  const dxNorm = Math.abs(nx - 0.500) / 0.085;
+  const figTop = 0.168, figBot = 0.685;
+  const t = (ny - figTop) / (figBot - figTop);
+  // Core = within 60% of centerline width, between neck and hip (t 0.25–0.75)
+  return dxNorm < 0.60 && t > 0.25 && t < 0.78;
+}
 
 // ─── Seeded PRNG ──────────────────────────────────────────────────────────────
 // Mulberry32 — fast, good quality, deterministic from birthdate hash

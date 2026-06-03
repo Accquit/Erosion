@@ -1,4 +1,7 @@
-import { ZONES, CORE_ZONES, setSeed, random, noise2d } from './math.js';
+import {
+  setSeed, random, noise2d,
+  humanDensity, erodeOrderFromPosition, failDriftFromPosition, isCorePosition
+} from './math.js';
 
 let canvas, ctx;
 let particles = [];
@@ -32,142 +35,181 @@ export function initCanvas(state, mode) {
 }
 
 // ─── Particle Generation ──────────────────────────────────────────────────────
-// KEY PRINCIPLE: each particle has a structural anchor (ox, oy) where it lives
-// when form is intact, and a failure position (failNx, failNy) where it ends up
-// when structure collapses. The figure does NOT fade — it LOSES COHERENCE.
+//
+// KEY PRINCIPLE — NO ZONES:
+// Particles are placed using rejection sampling against humanDensity(nx, ny).
+// A candidate point is accepted with probability = humanDensity(point).
+// This creates a continuous, atmospheric cloud whose density naturally implies
+// human proportions without assembling discrete blobs.
+//
+// Each particle's erosion timing is derived from its position (how peripheral it
+// is), not from a zone label. Particles right at the edge of the silhouette erode
+// first; the dense center-mass holds last.
+//
+// KEY PRINCIPLE — STRUCTURAL COHESION:
+// Each particle has an anchor (ox, oy) where it lives when form is intact,
+// and a failure position (failNx, failNy) where it ends up when structure
+// collapses. The figure does NOT fade — it LOSES COHERENCE.
 // Opacity only begins falling in the final 35% of structural displacement.
+//
 function buildParticles(state) {
   particles = [];
 
   // CRITICAL: always reset the PRNG to a deterministic state before generating
   // particles, so the figure is identical across every session for this birthdate.
-  // This must happen regardless of what random() calls occurred before this point.
   setSeed(_birthdate);
 
   const scarList = state.scars || [];
   const area = W * H;
   // Particle budget: denser on larger screens, capped for performance
-  const totalBudget = Math.min(Math.floor(area / 88), 17000);
+  const totalBudget = Math.min(Math.floor(area / 90), 16000);
 
-  // Total zone density weight
-  let totalDensity = 0;
-  for (const z of ZONES) totalDensity += z.density;
+  // ── Figure Particles (88% of budget) ────────────────────────────────────
+  // Rejection sampling: generate candidates in the figure's bounding box,
+  // accept each with probability proportional to humanDensity at that point.
+  //
+  // Bounding box in normalized space (matches humanDensity's figure region):
+  const bboxLeft  = 0.300;
+  const bboxRight = 0.700;
+  const bboxTop   = 0.130;
+  const bboxBot   = 0.720;
+  const bboxW = bboxRight - bboxLeft;
+  const bboxH = bboxBot   - bboxTop;
 
-  // ── Zone Particles ──────────────────────────────────────────────────────
-  // 88% of budget — the figure itself
-  for (const zone of ZONES) {
-    const count = Math.floor(totalBudget * 0.88 * (zone.density / totalDensity));
-    const isCoreZone = CORE_ZONES.has(zone.id);
+  const figureTarget = Math.floor(totalBudget * 0.88);
+  let figureCount = 0;
+  let attempts = 0;
+  const maxAttempts = figureTarget * 28; // generous upper bound for rejection sampling
 
-    for (let i = 0; i < count; i++) {
-      // Uniform sampling within ellipse — EXACTLY 2 random() calls per particle
-      // (angle + radius) — guaranteed deterministic regardless of zone order
-      const angle = random() * Math.PI * 2;           // call 1
-      const r = Math.sqrt(random());                   // call 2 — sqrt for uniform disk
-      const ox = zone.cx + Math.cos(angle) * r * zone.rx;
-      const oy = zone.cy + Math.sin(angle) * r * zone.ry;
+  while (figureCount < figureTarget && attempts < maxAttempts) {
+    attempts++;
 
-      // r ∈ [0, 1]: distance from zone center (normalized)
-      // Used for density gradient: center of zone is denser, edge is thinner
-      const centralityBoost = (1 - r) * 0.35; // adds up to 35% opacity boost at center
+    // ── Candidate position ──────────────────────────────────────────────
+    // call 1, 2: uniform sample within bounding box
+    const cx = bboxLeft + random() * bboxW;
+    const cy = bboxTop  + random() * bboxH;
 
-      // ── Failure Position ──────────────────────────────────────────────
-      // Where this particle ends up when its structural zone collapses.
-      // = anchor + zone drift direction + small seeded individual perturbation
-      // Individual perturbation makes failure look organic not uniform
-      const fPerturbX = (random() - 0.5) * 0.055;    // call 3
-      const fPerturbY = (random() - 0.5) * 0.040;    // call 4
-      const failNx = ox + zone.failDx + fPerturbX;
-      const failNy = oy + zone.failDy + fPerturbY;
+    // ── Rejection test ──────────────────────────────────────────────────
+    // call 3: acceptance threshold
+    const threshold = random();
+    const density = humanDensity(cx, cy);
 
-      // ── Erosion Window ────────────────────────────────────────────────
-      // Per-particle jitter ±7% of ef scale prevents all zone particles
-      // moving at exactly the same time — staggered, organic, not a wall of change
-      const erodeJitter = (random() - 0.5) * 0.14;   // call 5
-      const erodeStart = Math.max(0.02, Math.min(0.92, zone.erodeOrder + erodeJitter));
-      // Range: how long (in ef units) the transition takes
-      const erodeRange = 0.13 + random() * 0.12;      // call 6 — 13-25% of ef scale
+    if (threshold > density) continue; // rejected
 
-      // ── Particle Visual Properties ────────────────────────────────────
-      // Three sub-layers within each zone: fg anchors, mid body, bg dust
-      // Chosen proportions differ between core zones and peripheral zones
-      const layerRoll = random();                      // call 7
+    // ── Position accepted ───────────────────────────────────────────────
+    // Derive all particle properties from its position (not a zone label)
 
-      let size, baseOp;
-      if (isCoreZone) {
-        if (layerRoll < 0.10) {
-          size   = 2.2 + random() * 2.0;              // call 8 — fg anchor
-          baseOp = 0.72 + random() * 0.28;            // call 9
-        } else if (layerRoll < 0.52) {
-          size   = 0.85 + random() * 1.25;            // call 8 — mid body
-          baseOp = 0.48 + random() * 0.42;            // call 9
-        } else {
-          size   = 0.32 + random() * 0.55;            // call 8 — bg dust
-          baseOp = 0.20 + random() * 0.28;            // call 9
-        }
+    // ── Failure position ────────────────────────────────────────────────
+    // Where this particle ends up when its structural region collapses.
+    const { fdx, fdy } = failDriftFromPosition(cx, cy);
+    // call 4, 5: individual perturbation prevents uniform drift
+    const fPerturbX = (random() - 0.5) * 0.048;
+    const fPerturbY = (random() - 0.5) * 0.034;
+    const failNx = cx + fdx + fPerturbX;
+    const failNy = cy + fdy + fPerturbY;
+
+    // ── Erosion timing ──────────────────────────────────────────────────
+    const baseErodeOrder = erodeOrderFromPosition(cx, cy);
+    // call 6: per-particle jitter ±7% prevents wall-of-change effect
+    const erodeJitter = (random() - 0.5) * 0.14;
+    const erodeStart = Math.max(0.02, Math.min(0.92, baseErodeOrder + erodeJitter));
+    // call 7: transition duration varies per particle
+    const erodeRange = 0.12 + random() * 0.13;
+
+    // ── Visual properties ───────────────────────────────────────────────
+    // The figure has three depth layers: fg anchors, mid body, bg dust.
+    // Layer distribution depends on density at this point:
+    // Dense (center) → richer mix of all layers
+    // Sparse (edge)  → mostly fine dust
+    //
+    // call 8
+    const layerRoll = random();
+
+    // Density at this point (accepted density ≥ threshold, so density > threshold)
+    // Use it to modulate layer distribution
+    const isRich = density > 0.55; // high-density region
+
+    let size, baseOp;
+    if (isRich) {
+      if (layerRoll < 0.09) {
+        size   = 2.1 + random() * 1.8;   // call 9 — fg anchor
+        baseOp = 0.70 + random() * 0.28;  // call 10
+      } else if (layerRoll < 0.50) {
+        size   = 0.80 + random() * 1.20;  // call 9 — mid body
+        baseOp = 0.45 + random() * 0.40;  // call 10
       } else {
-        // Peripheral zones (arms, shoulders) are sparser and lighter
-        if (layerRoll < 0.07) {
-          size   = 1.8 + random() * 1.8;              // call 8
-          baseOp = 0.60 + random() * 0.28;            // call 9
-        } else if (layerRoll < 0.44) {
-          size   = 0.65 + random() * 1.05;            // call 8
-          baseOp = 0.36 + random() * 0.36;            // call 9
-        } else {
-          size   = 0.28 + random() * 0.42;            // call 8
-          baseOp = 0.15 + random() * 0.22;            // call 9
-        }
+        size   = 0.30 + random() * 0.52;  // call 9 — bg dust
+        baseOp = 0.18 + random() * 0.26;  // call 10
       }
-
-      // Apply centrality boost — dense at zone center
-      baseOp *= (1 + centralityBoost);
-
-      // Scar influence: memory scars reduce opacity near scar sites (purely mathematical,
-      // no random() calls — doesn't affect PRNG determinism)
-      let scarMod = 1.0;
-      for (const s of scarList) {
-        const dx = ox - s.x, dy = oy - s.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < 0.005) scarMod *= 0.68 + 0.32 * (d2 / 0.005);
+    } else {
+      // Sparse regions: lighter, finer
+      if (layerRoll < 0.06) {
+        size   = 1.6 + random() * 1.6;    // call 9
+        baseOp = 0.55 + random() * 0.26;  // call 10
+      } else if (layerRoll < 0.40) {
+        size   = 0.55 + random() * 0.95;  // call 9
+        baseOp = 0.30 + random() * 0.32;  // call 10
+      } else {
+        size   = 0.24 + random() * 0.40;  // call 9
+        baseOp = 0.11 + random() * 0.18;  // call 10
       }
-      baseOp = Math.min(1.0, baseOp * scarMod);
-
-      // Warm-cool tonal variation — gives the figure organic color complexity
-      // Core zones lean slightly warmer; arms/periphery lean cooler
-      const toneOffset = (random() - 0.5) * 20 * (isCoreZone ? 1.0 : 0.55); // call 10
-
-      // Micro-turbulence phases — unique per particle for "unstable stillness"
-      const phaseX = random() * 80;                   // call 11
-      const phaseY = random() * 80;                   // call 12
-      const phaseSpeed = 0.022 + random() * 0.070;   // call 13 — how fast noise field evolves
-
-      // Total: 13 random() calls per particle, always — DETERMINISTIC ✓
-
-      particles.push({
-        ox, oy,           // structural anchor (where particle lives when form is intact)
-        nx: ox,           // current x — starts at anchor
-        ny: oy,           // current y — starts at anchor
-        failNx,           // where particle drifts when zone collapses
-        failNy,
-        zoneId: zone.id,
-        isCoreZone,
-        erodeStart,       // ef value when this particle begins moving
-        erodeRange,       // ef range over which the drift completes
-        size,
-        baseOp,
-        toneOffset,
-        phaseX,
-        phaseY,
-        phaseSpeed,
-        isAmbient: false,
-      });
     }
+
+    // Density gradient: denser regions get opacity boost
+    // Continuous falloff — no zone boundary artifacts
+    baseOp *= (0.75 + density * 0.35);
+
+    // Scar influence: memory scars reduce opacity near scar sites
+    // (purely mathematical, no random() calls — doesn't affect PRNG determinism)
+    let scarMod = 1.0;
+    for (const s of scarList) {
+      const dx = cx - s.x, dy = cy - s.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 0.005) scarMod *= 0.68 + 0.32 * (d2 / 0.005);
+    }
+    baseOp = Math.min(1.0, baseOp * scarMod);
+
+    // Warm-cool tonal variation — organic color complexity without zones
+    // call 11
+    const toneOffset = (random() - 0.5) * 18;
+
+    // Micro-turbulence phases — unique per particle for "unstable stillness"
+    // call 12
+    const phaseX = random() * 80;
+    // call 13
+    const phaseY = random() * 80;
+    // call 14
+    const phaseSpeed = 0.020 + random() * 0.065;
+
+    // Is this particle in the structural core?
+    const isCore = isCorePosition(cx, cy);
+
+    // Total: 14 random() calls per accepted particle — DETERMINISTIC ✓
+    // (rejected particles used exactly 3 calls — call 1, 2, 3)
+
+    particles.push({
+      ox: cx, oy: cy,    // structural anchor
+      nx: cx, ny: cy,    // current position — starts at anchor
+      failNx,
+      failNy,
+      isCoreZone: isCore,
+      erodeStart,
+      erodeRange,
+      size,
+      baseOp,
+      toneOffset,
+      phaseX,
+      phaseY,
+      phaseSpeed,
+      isAmbient: false,
+    });
+
+    figureCount++;
   }
 
   // ── Ambient Environmental Residue ───────────────────────────────────────
   // 12% of budget — sparse full-canvas dust that predates and outlasts the figure.
   // Does NOT participate in structural failure. Very low opacity.
-  // erodeStart=1.5 means progress=0 always (ef capped at 0.98)
   const ambientCount = Math.floor(totalBudget * 0.12);
   for (let i = 0; i < ambientCount; i++) {
     const ox = random();                               // call 1
@@ -175,17 +217,16 @@ function buildParticles(state) {
     const dx = (random() - 0.5) * 0.000040;           // call 3 — very slow drift
     const dy = (random() - 0.5) * 0.000025;           // call 4
     const size   = 0.25 + random() * 0.40;            // call 5
-    const baseOp = 0.05 + random() * 0.08;            // call 6 — near invisible
+    const baseOp = 0.04 + random() * 0.07;            // call 6 — near invisible
     const phaseX = random() * 80;                     // call 7
     const phaseY = random() * 80;                     // call 8
-    const phaseSpeed = 0.012 + random() * 0.030;      // call 9
+    const phaseSpeed = 0.010 + random() * 0.028;      // call 9
     // Total: 9 calls per ambient particle — DETERMINISTIC ✓
 
     particles.push({
       ox, oy,
       nx: ox, ny: oy,
       failNx: ox, failNy: oy, // ambient doesn't fail
-      zoneId: 'ambient',
       isCoreZone: false,
       erodeStart: 1.5,  // never triggers (ef max = 0.98)
       erodeRange: 0.10,
@@ -275,7 +316,6 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
       p.ny = p.oy;
     } else {
       // ── Structural lerp: anchor → failure position ─────────────────
-      // This is the core of the system:
       // At ef < erodeStart, progress=0, particle is AT anchor. Form intact.
       // As ef rises through (erodeStart → erodeStart+erodeRange), particle
       // moves toward its failure position. Opacity holds until progress=0.65.
@@ -285,7 +325,7 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
       // Micro-turbulence: noise-driven, NOT sine waves (avoids periodic "breathing" feel)
       // Scale grows as structure fails — particles become increasingly unstable
       const nt = tSec * p.phaseSpeed;
-      const turbScale = 0.000085 + progress * 0.000280;
+      const turbScale = 0.000082 + progress * 0.000270;
       const jX = noise2d(p.phaseX + nt,          p.phaseY       ) * turbScale;
       const jY = noise2d(p.phaseX,          p.phaseY + nt * 0.63) * turbScale * 0.75;
 
@@ -301,7 +341,6 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
     // The horror is coherence loss, not particle loss.
     const opFadeStart = 0.65;
     const opProgress  = Math.max(0, (progress - opFadeStart) / (1 - opFadeStart));
-    // Linear fade in the last 35%: still visible at 65% displaced, gone at 100%
     let op = p.baseOp * currentParams.opacity * (1 - opProgress);
 
     // ── Irreversible Core Collapse ─────────────────────────────────────
@@ -315,8 +354,6 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
 
     // ── Color ──────────────────────────────────────────────────────────
     // Near-black base with per-particle warm/cool tonal variation.
-    // Warm particles: slightly elevated red channel (not orange, just dark warm)
-    // Cool particles: slightly elevated blue channel (not blue, just dark cool)
     // The variation is subtle — all particles read as "dark" — but the mix
     // creates organic density that doesn't read as "monochrome dots"
     const base = 36;
@@ -332,7 +369,7 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
 
     // Render method depends on size:
     // Large particles (fg anchors) → circles: gives organic feeling, less "pixel grid"
-    // Small particles (dust/mid)   → fast rects: performance critical at 17k particles
+    // Small particles (dust/mid)   → fast rects: performance critical at 16k particles
     if (p.size >= 2.0) {
       ctx.beginPath();
       ctx.arc(px, py, p.size * 0.5, 0, Math.PI * 2);
