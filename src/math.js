@@ -1,39 +1,81 @@
 export const AVG_LIFESPAN_SECONDS = 2_523_600_000; // 80yr * 365.25 * 24 * 3600
 
-// Silhouette density grid (24x24) — human figure, centered, with clear negative space
-// Designed to feel like a faded scan of a person — head, neck, shoulders, torso, hips
-// Reads top-to-bottom (row 0 = top of canvas)
-export const SILHOUETTE_WEIGHTS = [
-  [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,0,1,2,3,3,3,2,1,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,1,4,7,8,8,7,4,1,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,2,6,9,9,9,9,6,2,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,1,5,8,9,9,8,5,1,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,0,2,5,6,6,5,2,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,0,1,3,4,4,3,1,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,1,3,5,6,7,7,6,5,3,1,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,1,4,7,8,9,9,9,9,8,7,4,1,0,0,0,0,0,0,0],
-  [0,0,0,0,0,2,6,8,9,9,9,9,9,9,8,6,2,0,0,0,0,0,0,0],
-  [0,0,0,0,0,2,7,9,9,9,9,9,9,9,9,7,2,0,0,0,0,0,0,0],
-  [0,0,0,0,1,4,7,9,9,9,9,9,9,9,9,7,4,1,0,0,0,0,0,0],
-  [0,0,0,0,1,4,8,9,9,9,9,9,9,9,9,8,4,1,0,0,0,0,0,0],
-  [0,0,0,0,1,3,7,9,9,9,9,9,9,9,9,7,3,1,0,0,0,0,0,0],
-  [0,0,0,0,0,2,6,8,9,9,9,9,9,9,8,6,2,0,0,0,0,0,0,0],
-  [0,0,0,0,0,1,4,7,8,9,9,9,8,7,4,1,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,2,5,7,8,9,8,7,5,2,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,1,3,6,8,8,8,6,3,1,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,2,5,7,8,7,5,2,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,1,4,6,7,6,4,1,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,0,2,4,5,4,2,0,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,0,0,1,2,1,0,0,0,0,0,0,0,0,0,0,0,0],
-  [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+// ─── Anatomical Zones ──────────────────────────────────────────────────────────
+// The human figure is defined as a collection of overlapping elliptic zones.
+// Each zone has:
+//   cx, cy  — center as fraction of viewport (0-1)
+//   rx, ry  — radii as fraction of viewport
+//   density — relative particle count weight
+//   erodeOrder — ef value when structural failure BEGINS (0=first, 1=last)
+//   failDx/Dy  — normalized drift direction when structure collapses
+//
+// Erosion order reasoning:
+//   Arms (extremities) fail first — periphery dissolves
+//   Shoulders droop next — posture weakens
+//   Head loses boundary — identity failing
+//   Neck severs — structural connector gone
+//   Core (chest/abdomen/waist) holds last — the body's mass center is the last to go
+//
+export const ZONES = [
+  // ── Head ─────────────────────────────────────────────────────────────────
+  // Slightly off-center to feel less perfect, head tilts subtly
+  { id: 'head',      cx: 0.499, cy: 0.208, rx: 0.054, ry: 0.068, density: 10,
+    erodeOrder: 0.55, failDx:  0.000, failDy: -0.20 },
+
+  // ── Neck ──────────────────────────────────────────────────────────────────
+  // Narrow connector — visually creates the crucial head-shoulder negative space
+  { id: 'neck',      cx: 0.500, cy: 0.284, rx: 0.018, ry: 0.030, density:  5,
+    erodeOrder: 0.60, failDx:  0.000, failDy: -0.08 },
+
+  // ── Shoulders ─────────────────────────────────────────────────────────────
+  // Asymmetric: right shoulder (viewer's left) slightly higher — more human
+  { id: 'lshoulder', cx: 0.403, cy: 0.332, rx: 0.052, ry: 0.030, density:  7,
+    erodeOrder: 0.38, failDx: -0.16, failDy:  0.13 },
+  { id: 'rshoulder', cx: 0.597, cy: 0.327, rx: 0.052, ry: 0.030, density:  7,
+    erodeOrder: 0.35, failDx:  0.18, failDy:  0.15 },
+
+  // ── Chest ─────────────────────────────────────────────────────────────────
+  // Widest zone, densest — the body's anchor point, last visible structure
+  { id: 'chest',     cx: 0.500, cy: 0.392, rx: 0.070, ry: 0.062, density: 10,
+    erodeOrder: 0.78, failDx:  0.018, failDy:  0.04 },
+
+  // ── Upper Arms ────────────────────────────────────────────────────────────
+  // Vertical ellipses hanging from shoulder mass — begin detaching early
+  { id: 'larm_u',    cx: 0.368, cy: 0.418, rx: 0.024, ry: 0.060, density:  5,
+    erodeOrder: 0.28, failDx: -0.22, failDy:  0.10 },
+  { id: 'rarm_u',    cx: 0.632, cy: 0.412, rx: 0.024, ry: 0.060, density:  5,
+    erodeOrder: 0.25, failDx:  0.24, failDy:  0.12 },
+
+  // ── Lower Arms ────────────────────────────────────────────────────────────
+  // First to fail — the furthest extremities scatter away earliest
+  { id: 'larm_l',    cx: 0.345, cy: 0.522, rx: 0.019, ry: 0.062, density:  4,
+    erodeOrder: 0.12, failDx: -0.28, failDy:  0.22 },
+  { id: 'rarm_l',    cx: 0.655, cy: 0.516, rx: 0.019, ry: 0.062, density:  4,
+    erodeOrder: 0.10, failDx:  0.30, failDy:  0.24 },
+
+  // ── Abdomen ───────────────────────────────────────────────────────────────
+  { id: 'abdomen',   cx: 0.500, cy: 0.492, rx: 0.055, ry: 0.060, density:  9,
+    erodeOrder: 0.82, failDx:  0.000, failDy:  0.06 },
+
+  // ── Waist ─────────────────────────────────────────────────────────────────
+  // Narrow — the last surviving connector between chest and hip
+  { id: 'waist',     cx: 0.500, cy: 0.570, rx: 0.040, ry: 0.028, density:  7,
+    erodeOrder: 0.87, failDx:  0.000, failDy:  0.05 },
+
+  // ── Hips ──────────────────────────────────────────────────────────────────
+  // Wider than waist, provides base mass / grounding — fails before core
+  { id: 'hip',       cx: 0.500, cy: 0.632, rx: 0.060, ry: 0.038, density:  6,
+    erodeOrder: 0.70, failDx:  0.000, failDy:  0.10 },
 ];
 
-export const GRID_SIZE = 24;
+// Zone IDs that represent the structural core of the figure
+// These hold longest and are the last to become unreadable
+export const CORE_ZONES = new Set(['head', 'neck', 'chest', 'abdomen', 'waist']);
 
-// Seeded PRNG — Mulberry32
+// ─── Seeded PRNG ──────────────────────────────────────────────────────────────
+// Mulberry32 — fast, good quality, deterministic from birthdate hash
 let seed = 0;
+
 export function setSeed(str) {
   let h = 0xdeadbeef;
   for (let i = 0; i < str.length; i++) {
@@ -56,57 +98,45 @@ export function gaussRand(mean, std) {
   return mean + z * std;
 }
 
-// Smooth noise — value noise with cubic interpolation
-const _noiseTable = new Float32Array(512);
-let _noiseInit = false;
-let _noiseSeedVal = 0;
-export function seedNoise(s) { _noiseSeedVal = s; _noiseInit = false; }
-function _initNoise() {
-  if (_noiseInit) return;
-  _noiseInit = true;
-  let h = _noiseSeedVal;
-  for (let i = 0; i < 256; i++) {
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    _noiseTable[i] = _noiseTable[i + 256] = (((h >>> 0) / 4294967296) * 2 - 1);
-  }
+// ─── Smooth 2D Value Noise ────────────────────────────────────────────────────
+// Used for micro-turbulence field — NOT seeded per session, intentionally
+// consistent across sessions (same spatial noise everywhere = structural noise)
+// Returns approximately -0.5 to +0.5
+function _nhash(ix, iy) {
+  const n = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+  return (n - Math.floor(n)) - 0.5;
 }
 function _smoothstep(t) { return t * t * (3 - 2 * t); }
-export function noise1d(x) {
-  _initNoise();
-  const ix = Math.floor(x) & 255;
-  const fx = x - Math.floor(x);
-  return _noiseTable[ix] + (_noiseTable[ix + 1] - _noiseTable[ix]) * _smoothstep(fx);
-}
+
 export function noise2d(x, y) {
-  _initNoise();
-  const ix = Math.floor(x) & 255;
-  const iy = Math.floor(y) & 255;
-  const fx = x - Math.floor(x);
-  const fy = y - Math.floor(y);
-  const v00 = _noiseTable[ix + _noiseTable[iy] * 31 & 255];
-  const v10 = _noiseTable[(ix+1) + _noiseTable[iy] * 31 & 255];
-  const v01 = _noiseTable[ix + _noiseTable[(iy+1)&255] * 31 & 255];
-  const v11 = _noiseTable[(ix+1) + _noiseTable[(iy+1)&255] * 31 & 255];
+  const ix = Math.floor(x) | 0;
+  const iy = Math.floor(y) | 0;
+  const fx = x - ix;
+  const fy = y - iy;
   const sx = _smoothstep(fx);
   const sy = _smoothstep(fy);
+  const v00 = _nhash(ix,     iy);
+  const v10 = _nhash(ix + 1, iy);
+  const v01 = _nhash(ix,     iy + 1);
+  const v11 = _nhash(ix + 1, iy + 1);
   return v00 + (v10 - v00) * sx + (v01 - v00) * sy + (v00 - v10 - v01 + v11) * sx * sy;
 }
 
+// ─── Erosion / State ──────────────────────────────────────────────────────────
 export function getErosionFactor(state) {
   if (!state.birthdate) return 0;
   const birthTs = new Date(state.birthdate).getTime();
   const secondsLived = (Date.now() - birthTs) / 1000;
   const lifeFraction = secondsLived / AVG_LIFESPAN_SECONDS;
   const activeBoost = state.activeSeconds / (AVG_LIFESPAN_SECONDS * 0.001);
-  const combined = lifeFraction + (activeBoost * 0.15) + state.gapErosion;
-  return Math.min(combined, 0.98);
+  return Math.min(lifeFraction + (activeBoost * 0.15) + state.gapErosion, 0.98);
 }
 
 export function classifyGap(gapMs) {
   const h = gapMs / 3_600_000;
-  if (h < 1) return 'fresh';
-  if (h < 336) return 'absent';   // 14 days
-  if (h < 4380) return 'cold';    // 6 months
+  if (h < 1)    return 'fresh';
+  if (h < 336)  return 'absent';   // 14 days
+  if (h < 4380) return 'cold';     // 6 months
   return 'abandoned';
 }
 
