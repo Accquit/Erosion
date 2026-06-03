@@ -21,7 +21,14 @@ function bootstrap() {
   mode = classifyGap(gapMs);
   
   const damage = calcGapErosion(gapMs);
-  state.gapErosion = Math.min(state.gapErosion + damage, 0.4); // cap at 40%
+  // Asymptotic accumulation: each gap event closes a fraction of the remaining
+  // distance to the ceiling, rather than adding linearly.
+  // Effect: early gaps do significant damage; later gaps add diminishing returns.
+  // The figure always has something left to lose — the last fraction is never reached.
+  // Ceiling: 0.32 (lower than old 0.40 cap, since opacity floor now handles residue)
+  const gapCeiling = 0.32;
+  const remaining = gapCeiling - state.gapErosion;
+  state.gapErosion = gapCeiling - remaining * (1 - damage / (gapCeiling * 0.6));
   state.visitCount += 1;
   
   // Add memory scars — genuinely random per session (not seeded).

@@ -184,7 +184,25 @@ function buildParticles(state) {
     // Is this particle in the structural core?
     const isCore = isCorePosition(cx, cy);
 
-    // Total: 14 random() calls per accepted particle — DETERMINISTIC ✓
+    // ── Residual opacity floor ────────────────────────────────────────────────
+    // The fraction of baseOp this particle ALWAYS retains, no matter how
+    // degraded the structure becomes. Asymptotic decay: opacity approaches
+    // the floor but mathematically cannot reach zero.
+    //
+    // Core particles: 12–20% floor — faint but perceptible traces
+    //   At worst (abandoned mode, full erosion): op = baseOp * 0.52 * 0.16 ≈ 0.06
+    //   Still above the 0.004 render threshold. Always visible as residue.
+    //
+    // Peripheral particles: 4–8% floor — most will fall below render threshold
+    //   At worst: op = baseOp * 0.52 * 0.06 ≈ 0.009
+    //   Very borderline. Some persist as dust. Most vanish. This is correct:
+    //   periphery disappears, but the structural core never fully does.
+    //
+    // call 15: per-particle jitter so not all core particles have the same floor
+    const residualFloor = isCore
+      ? 0.12 + random() * 0.08   // core: 12–20%
+      : 0.04 + random() * 0.04;  // peripheral: 4–8%
+    // Total: 15 random() calls per accepted particle — DETERMINISTIC ✓
     // (rejected particles used exactly 3 calls — call 1, 2, 3)
 
     particles.push({
@@ -197,6 +215,7 @@ function buildParticles(state) {
       erodeRange,
       size,
       baseOp,
+      residualFloor,
       toneOffset,
       phaseX,
       phaseY,
@@ -336,32 +355,16 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
       // Individual particles oscillate within their regional stress context.
       //
       // Two independent noise layers:
-      //   Regional: slow, position-based — drifting stress zones across figure
-      //   Micro:    faster, phase-based — per-particle instability
-      //
-      // CRITICAL FIX from previous version: displacement is now ABSOLUTE
-      // (not relative to anchor-target delta which was 0 when progress=0).
-      // The stress is a direct positional perturbation from the target position.
-      //
-      // Total scale: ~0.0005–0.0009 normalized — sub-pixel at most screen sizes.
-      // Fades entirely as erosion begins (progress > 0.40).
       let bX = 0, bY = 0;
       if (progress < 0.40) {
         const fade = 1.0 - progress / 0.40; // 1.0 at intact, 0.0 at erosion start
 
         // ── Layer 1: Regional stress (slow, position-based) ────────────
-        // Samples noise at the ANCHOR position (p.ox, p.oy), not per-particle
-        // phase values. This means spatially adjacent particles share similar
-        // stress state, creating coherent regional "stressed" and "calm" zones
-        // that slowly drift over time (~0.003 Hz).
-        // When two adjacent particles are both slightly displaced in the same
-        // direction, the region reads as "strained" to the subconscious.
         const rt = tSec * 0.0031;
         const rX = noise2d(p.ox * 9.0 + rt,        p.oy * 9.0 + rt * 0.58) * 0.00048;
         const rY = noise2d(p.ox * 9.0 + rt * 0.73, p.oy * 9.0 + rt        ) * 0.00036;
 
         // ── Layer 2: Micro-instability (faster, per-particle) ──────────
-        // Each particle has unique instability driven by its phase values.
         // Higher frequency than regional layer (~0.016 Hz) but much smaller
         // amplitude. Creates the sense of individual particles being unable
         // to perfectly hold position — statistical assembly under strain.
@@ -386,18 +389,27 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
     }
 
     // ── Opacity ────────────────────────────────────────────────────────
-    // CRITICAL DESIGN PRINCIPLE:
     // The particle holds its opacity while it's MOVING (progress 0 → 0.65).
-    // Only in the final 35% of displacement does opacity fall to zero.
-    // This means: you see the structure MOVING before you see it DISAPPEARING.
-    // The horror is coherence loss, not particle loss.
+    // Only in the final 35% of displacement does opacity fall toward its floor.
+    //
+    // ASYMPTOTIC DEGRADATION — opacity never reaches zero:
+    //   opScale = floor + (1 - floor) * (1 - opProgress)
+    //   At opProgress=0: opScale = floor + (1-floor) = 1.0    (full opacity)
+    //   At opProgress=1: opScale = floor               (minimum — permanent residue)
+    //
+    // Core particles hold 12–20% of baseOp permanently.
+    // Peripheral particles hold 4–8% (many fall below 0.004 render threshold).
+    // The structural core never fully disappears — only becomes harder to read.
     const opFadeStart = 0.65;
     const opProgress  = Math.max(0, (progress - opFadeStart) / (1 - opFadeStart));
-    let op = p.baseOp * currentParams.opacity * (1 - opProgress);
+    const floor = p.isAmbient ? 0 : p.residualFloor;
+    const opScale = floor + (1.0 - floor) * (1.0 - opProgress);
+    let op = p.baseOp * currentParams.opacity * opScale;
 
     // ── Irreversible Core Collapse ─────────────────────────────────────
-    // After the irreversible moment, the core zones lose their anchor opacity.
-    // Not a dramatic effect — just the center going very quiet, permanently.
+    // After the irreversible moment, core dims permanently to 22% of op.
+    // The residual floor still applies beneath this — the absolute minimum
+    // is baseOp * currentParams.opacity * floor * 0.22, not zero.
     if (state.irreversible && p.isCoreZone) {
       op *= 0.22;
     }
