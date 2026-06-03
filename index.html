@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>
+      html, body { 
+        margin: 0; 
+        padding: 0; 
+        overflow: hidden; 
+        background: #F5F0EB; 
+      }
+      canvas { 
+        display: block; 
+        position: fixed; 
+        top: 0; 
+        left: 0; 
+      }
+      input { 
+        position: fixed; 
+        top: 50%; 
+        left: 50%; 
+        transform: translate(-50%, -50%); 
+        background: transparent; 
+        border: none; 
+        outline: none; 
+        font: 300 18px/1 system-ui, sans-serif; 
+        color: #888; 
+        letter-spacing: 0.05em; 
+        text-align: center; 
+        width: 200px; 
+        caret-color: #888; 
+        z-index: 1;
+      }
+      .shake { 
+        animation: shake 0.4s ease; 
+      }
+      @keyframes shake { 
+        0%, 100% { transform: translate(-50%, -50%) }
+        25% { transform: translate(-46%, -50%) } 
+        75% { transform: translate(-54%, -50%) } 
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
