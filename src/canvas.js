@@ -1,164 +1,244 @@
-import { SILHOUETTE_WEIGHTS, GRID_SIZE, random, gaussRand, noise2d, seedNoise } from './math.js';
+import { ZONES, CORE_ZONES, setSeed, random, noise2d } from './math.js';
 
 let canvas, ctx;
 let particles = [];
 let W, H;
-let _stateRef, _modeRef;
-
-// Pixel ratio
 let PX = 1;
+let STATE_PARAMS, currentParams;
+let _birthdate = 'default';
 
+// ─── Background Colors by Mode ───────────────────────────────────────────────
+// Slight desaturation and cooling as mode degrades — barely perceptible,
+// just enough to change the emotional register without being legible as "effect"
 const TARGET_PARAMS = {
-  fresh:     { drift: 1.0, opacity: 1.0,  bgR: 245, bgG: 240, bgB: 235 },
-  absent:    { drift: 0.7, opacity: 0.88, bgR: 240, bgG: 238, bgB: 240 },
-  cold:      { drift: 0.4, opacity: 0.72, bgR: 236, bgG: 238, bgB: 242 },
-  abandoned: { drift: 0.15,opacity: 0.50, bgR: 230, bgG: 234, bgB: 244 }
+  fresh:     { opacity: 1.00, bgR: 245, bgG: 240, bgB: 235 },
+  absent:    { opacity: 0.90, bgR: 241, bgG: 239, bgB: 240 },
+  cold:      { opacity: 0.74, bgR: 237, bgG: 238, bgB: 242 },
+  abandoned: { opacity: 0.52, bgR: 231, bgG: 234, bgB: 244 },
 };
 
-let STATE_PARAMS, currentParams;
-
-// ─── Layers ───────────────────────────────────────────────────────────────────
-// Three depth layers: background dust, mid-layer body, foreground accents
-const LAYER_CONFIG = [
-  { weight: 0.18, sizeMin: 0.4,  sizeMax: 0.9,  opMul: 0.35, speed: 0.3,  scatter: 2.0  }, // bg dust
-  { weight: 0.62, sizeMin: 0.8,  sizeMax: 2.0,  opMul: 0.80, speed: 1.0,  scatter: 1.0  }, // core body
-  { weight: 0.20, sizeMin: 2.0,  sizeMax: 4.0,  opMul: 1.20, speed: 0.5,  scatter: 0.6  }, // fg anchors
-];
-
+// ─── Init ────────────────────────────────────────────────────────────────────
 export function initCanvas(state, mode) {
   canvas = document.getElementById('c');
   ctx = canvas.getContext('2d', { alpha: false });
-  _stateRef = state;
-  _modeRef = mode;
-
-  // Seed noise with the user's state hash so visual noise is deterministic
-  seedNoise(state.firstVisit & 0xFFFF);
+  _birthdate = state.birthdate || 'default';
 
   STATE_PARAMS = TARGET_PARAMS[mode];
   currentParams = { ...STATE_PARAMS };
 
   resize();
-  window.addEventListener('resize', () => {
-    resize();
-    buildParticles(state);
-  });
-
+  window.addEventListener('resize', () => { resize(); buildParticles(state); });
   buildParticles(state);
 }
 
+// ─── Particle Generation ──────────────────────────────────────────────────────
+// KEY PRINCIPLE: each particle has a structural anchor (ox, oy) where it lives
+// when form is intact, and a failure position (failNx, failNy) where it ends up
+// when structure collapses. The figure does NOT fade — it LOSES COHERENCE.
+// Opacity only begins falling in the final 35% of structural displacement.
 function buildParticles(state) {
   particles = [];
 
-  // Pre-compute silhouette total weight
-  let totalWeight = 0;
-  for (let r = 0; r < GRID_SIZE; r++)
-    for (let c = 0; c < GRID_SIZE; c++)
-      totalWeight += SILHOUETTE_WEIGHTS[r][c];
+  // CRITICAL: always reset the PRNG to a deterministic state before generating
+  // particles, so the figure is identical across every session for this birthdate.
+  // This must happen regardless of what random() calls occurred before this point.
+  setSeed(_birthdate);
 
-  // Dynamic count based on viewport area
-  const area = W * H;
-  const baseCount = Math.min(Math.floor(area / 110), 18000);
-
-  // Pre-bake scar distances (O(scars) per particle — cheap)
   const scarList = state.scars || [];
+  const area = W * H;
+  // Particle budget: denser on larger screens, capped for performance
+  const totalBudget = Math.min(Math.floor(area / 88), 17000);
 
-  // ── Build each layer ──
-  for (const [layerIdx, layer] of LAYER_CONFIG.entries()) {
-    const count = Math.floor(baseCount * layer.weight);
+  // Total zone density weight
+  let totalDensity = 0;
+  for (const z of ZONES) totalDensity += z.density;
+
+  // ── Zone Particles ──────────────────────────────────────────────────────
+  // 88% of budget — the figure itself
+  for (const zone of ZONES) {
+    const count = Math.floor(totalBudget * 0.88 * (zone.density / totalDensity));
+    const isCoreZone = CORE_ZONES.has(zone.id);
 
     for (let i = 0; i < count; i++) {
-      // Weighted random cell from silhouette grid
-      let rVal = random() * totalWeight;
-      let cellX = 0, cellY = 0;
+      // Uniform sampling within ellipse — EXACTLY 2 random() calls per particle
+      // (angle + radius) — guaranteed deterministic regardless of zone order
+      const angle = random() * Math.PI * 2;           // call 1
+      const r = Math.sqrt(random());                   // call 2 — sqrt for uniform disk
+      const ox = zone.cx + Math.cos(angle) * r * zone.rx;
+      const oy = zone.cy + Math.sin(angle) * r * zone.ry;
 
-      outer: for (let r = 0; r < GRID_SIZE; r++) {
-        for (let c = 0; c < GRID_SIZE; c++) {
-          rVal -= SILHOUETTE_WEIGHTS[r][c];
-          if (rVal <= 0) { cellX = c; cellY = r; break outer; }
+      // r ∈ [0, 1]: distance from zone center (normalized)
+      // Used for density gradient: center of zone is denser, edge is thinner
+      const centralityBoost = (1 - r) * 0.35; // adds up to 35% opacity boost at center
+
+      // ── Failure Position ──────────────────────────────────────────────
+      // Where this particle ends up when its structural zone collapses.
+      // = anchor + zone drift direction + small seeded individual perturbation
+      // Individual perturbation makes failure look organic not uniform
+      const fPerturbX = (random() - 0.5) * 0.055;    // call 3
+      const fPerturbY = (random() - 0.5) * 0.040;    // call 4
+      const failNx = ox + zone.failDx + fPerturbX;
+      const failNy = oy + zone.failDy + fPerturbY;
+
+      // ── Erosion Window ────────────────────────────────────────────────
+      // Per-particle jitter ±7% of ef scale prevents all zone particles
+      // moving at exactly the same time — staggered, organic, not a wall of change
+      const erodeJitter = (random() - 0.5) * 0.14;   // call 5
+      const erodeStart = Math.max(0.02, Math.min(0.92, zone.erodeOrder + erodeJitter));
+      // Range: how long (in ef units) the transition takes
+      const erodeRange = 0.13 + random() * 0.12;      // call 6 — 13-25% of ef scale
+
+      // ── Particle Visual Properties ────────────────────────────────────
+      // Three sub-layers within each zone: fg anchors, mid body, bg dust
+      // Chosen proportions differ between core zones and peripheral zones
+      const layerRoll = random();                      // call 7
+
+      let size, baseOp;
+      if (isCoreZone) {
+        if (layerRoll < 0.10) {
+          size   = 2.2 + random() * 2.0;              // call 8 — fg anchor
+          baseOp = 0.72 + random() * 0.28;            // call 9
+        } else if (layerRoll < 0.52) {
+          size   = 0.85 + random() * 1.25;            // call 8 — mid body
+          baseOp = 0.48 + random() * 0.42;            // call 9
+        } else {
+          size   = 0.32 + random() * 0.55;            // call 8 — bg dust
+          baseOp = 0.20 + random() * 0.28;            // call 9
+        }
+      } else {
+        // Peripheral zones (arms, shoulders) are sparser and lighter
+        if (layerRoll < 0.07) {
+          size   = 1.8 + random() * 1.8;              // call 8
+          baseOp = 0.60 + random() * 0.28;            // call 9
+        } else if (layerRoll < 0.44) {
+          size   = 0.65 + random() * 1.05;            // call 8
+          baseOp = 0.36 + random() * 0.36;            // call 9
+        } else {
+          size   = 0.28 + random() * 0.42;            // call 8
+          baseOp = 0.15 + random() * 0.22;            // call 9
         }
       }
 
-      // Scatter within cell, with layer-specific tightness
-      const scatter = layer.scatter;
-      const nx = Math.max(0, Math.min(1, (cellX + 0.5 + (random() - 0.5) * scatter) / GRID_SIZE));
-      const ny = Math.max(0, Math.min(1, (cellY + 0.5 + (random() - 0.5) * scatter) / GRID_SIZE));
+      // Apply centrality boost — dense at zone center
+      baseOp *= (1 + centralityBoost);
 
-      // Scar influence — reduce base opacity near scar sites
+      // Scar influence: memory scars reduce opacity near scar sites (purely mathematical,
+      // no random() calls — doesn't affect PRNG determinism)
       let scarMod = 1.0;
       for (const s of scarList) {
-        const dx = nx - s.x, dy = ny - s.y;
+        const dx = ox - s.x, dy = oy - s.y;
         const d2 = dx * dx + dy * dy;
-        if (d2 < 0.004) scarMod *= 0.75 + 0.25 * (d2 / 0.004);
+        if (d2 < 0.005) scarMod *= 0.68 + 0.32 * (d2 / 0.005);
       }
+      baseOp = Math.min(1.0, baseOp * scarMod);
 
-      const size = layer.sizeMin + random() * (layer.sizeMax - layer.sizeMin);
-      const baseOp = (0.25 + random() * 0.6) * layer.opMul * scarMod;
+      // Warm-cool tonal variation — gives the figure organic color complexity
+      // Core zones lean slightly warmer; arms/periphery lean cooler
+      const toneOffset = (random() - 0.5) * 20 * (isCoreZone ? 1.0 : 0.55); // call 10
 
-      // Warm-cool tonal variation: some particles lean slightly warm, some cool
-      const toneOffset = (random() - 0.5) * 18;  // ±9 on each channel
-      const isWarm = random() > 0.5;
+      // Micro-turbulence phases — unique per particle for "unstable stillness"
+      const phaseX = random() * 80;                   // call 11
+      const phaseY = random() * 80;                   // call 12
+      const phaseSpeed = 0.022 + random() * 0.070;   // call 13 — how fast noise field evolves
 
-      // Unique drift vector per particle, very slow
-      const speed = layer.speed;
-      const dx = (random() - 0.5) * 0.00006 * speed;
-      const dy = (random() - 0.5) * 0.00004 * speed;
-
-      // Noise phase — unique per particle, drives micro-turbulence
-      const phaseX = random() * 100;
-      const phaseY = random() * 100;
-      const phaseSpeed = 0.04 + random() * 0.12; // how fast noise evolves
+      // Total: 13 random() calls per particle, always — DETERMINISTIC ✓
 
       particles.push({
-        nx, ny,
-        ox: nx, oy: ny, // original position for bounded wander
+        ox, oy,           // structural anchor (where particle lives when form is intact)
+        nx: ox,           // current x — starts at anchor
+        ny: oy,           // current y — starts at anchor
+        failNx,           // where particle drifts when zone collapses
+        failNy,
+        zoneId: zone.id,
+        isCoreZone,
+        erodeStart,       // ef value when this particle begins moving
+        erodeRange,       // ef range over which the drift completes
         size,
         baseOp,
-        dx, dy,
-        layer: layerIdx,
-        phaseX, phaseY, phaseSpeed,
-        toneOffset: isWarm ? toneOffset : -toneOffset,
-        decayThreshold: 0.1 + random() * 0.88, // staggered, organic die-off
-        irreversibleCluster: (nx > 0.3 && nx < 0.7 && ny > 0.2 && ny < 0.8), // core body zone
-        wander: random() * Math.PI * 2, // long-timescale wander angle
-        wanderRate: (random() - 0.5) * 0.0003,
+        toneOffset,
+        phaseX,
+        phaseY,
+        phaseSpeed,
+        isAmbient: false,
       });
     }
   }
+
+  // ── Ambient Environmental Residue ───────────────────────────────────────
+  // 12% of budget — sparse full-canvas dust that predates and outlasts the figure.
+  // Does NOT participate in structural failure. Very low opacity.
+  // erodeStart=1.5 means progress=0 always (ef capped at 0.98)
+  const ambientCount = Math.floor(totalBudget * 0.12);
+  for (let i = 0; i < ambientCount; i++) {
+    const ox = random();                               // call 1
+    const oy = random();                               // call 2
+    const dx = (random() - 0.5) * 0.000040;           // call 3 — very slow drift
+    const dy = (random() - 0.5) * 0.000025;           // call 4
+    const size   = 0.25 + random() * 0.40;            // call 5
+    const baseOp = 0.05 + random() * 0.08;            // call 6 — near invisible
+    const phaseX = random() * 80;                     // call 7
+    const phaseY = random() * 80;                     // call 8
+    const phaseSpeed = 0.012 + random() * 0.030;      // call 9
+    // Total: 9 calls per ambient particle — DETERMINISTIC ✓
+
+    particles.push({
+      ox, oy,
+      nx: ox, ny: oy,
+      failNx: ox, failNy: oy, // ambient doesn't fail
+      zoneId: 'ambient',
+      isCoreZone: false,
+      erodeStart: 1.5,  // never triggers (ef max = 0.98)
+      erodeRange: 0.10,
+      size,
+      baseOp,
+      toneOffset: 0,
+      phaseX,
+      phaseY,
+      phaseSpeed,
+      dx, dy,           // slow persistent drift
+      isAmbient: true,
+    });
+  }
 }
 
+// ─── Resize ───────────────────────────────────────────────────────────────────
 function resize() {
-  PX = Math.min(window.devicePixelRatio || 1, 2); // cap at 2x for perf
+  PX = Math.min(window.devicePixelRatio || 1, 2); // cap at 2x — retina, not 3x
   W = window.innerWidth;
   H = window.innerHeight;
-  canvas.width = Math.floor(W * PX);
+  canvas.width  = Math.floor(W * PX);
   canvas.height = Math.floor(H * PX);
-  canvas.style.width = W + 'px';
+  canvas.style.width  = W + 'px';
   canvas.style.height = H + 'px';
-  ctx.setTransform(PX, 0, 0, PX, 0, 0); // reset transform before scale
+  ctx.setTransform(PX, 0, 0, PX, 0, 0); // RESET before scale — prevents accumulation bug
 }
 
+// ─── State Lerp ───────────────────────────────────────────────────────────────
+// Frame-rate independent exponential lerp — settles quickly, never snaps
 function lerpParams(dt) {
-  const k = 1 - Math.pow(0.001, dt); // exponential lerp — frame-rate independent
-  currentParams.drift   += (STATE_PARAMS.drift   - currentParams.drift)   * k;
+  const k = 1 - Math.pow(0.0005, dt);
   currentParams.opacity += (STATE_PARAMS.opacity - currentParams.opacity) * k;
   currentParams.bgR     += (STATE_PARAMS.bgR     - currentParams.bgR)     * k;
   currentParams.bgG     += (STATE_PARAMS.bgG     - currentParams.bgG)     * k;
   currentParams.bgB     += (STATE_PARAMS.bgB     - currentParams.bgB)     * k;
 }
 
+// ─── Scan Artifact ────────────────────────────────────────────────────────────
+// In cold/abandoned states, very rare thin horizontal artifact lines appear.
+// Not dramatic — just a trace of something slightly wrong.
 function maybeScanGlitch(mode) {
   if (mode !== 'cold' && mode !== 'abandoned') return;
-  if (Math.random() > 0.0025) return;
-
-  // Thin horizontal artifact line, positioned near top or bottom
-  const band = Math.random() < 0.6 ? Math.random() * H * 0.2 : H * 0.8 + Math.random() * H * 0.2;
-  const op = mode === 'abandoned' ? 0.10 : 0.05;
-  const thickness = Math.random() < 0.7 ? 1 : 2;
-
-  ctx.fillStyle = `rgba(160, 172, 195, ${op})`;
-  ctx.fillRect(0, Math.floor(band), W, thickness);
+  if (Math.random() > 0.0015) return;
+  const top = Math.random() < 0.55;
+  const band = top
+    ? Math.random() * H * 0.22
+    : H * 0.78 + Math.random() * H * 0.22;
+  const op = mode === 'abandoned' ? 0.07 : 0.035;
+  ctx.fillStyle = `rgba(148, 160, 184, ${op})`;
+  ctx.fillRect(0, Math.floor(band), W, Math.random() < 0.72 ? 1 : 2);
 }
 
+// ─── Render Loop ──────────────────────────────────────────────────────────────
 export function renderFrame(ts, state, getErosionFactor, mode) {
   if (!state.lastTs) state.lastTs = ts;
   const dt = Math.min((ts - state.lastTs) / 1000, 0.1); // cap at 100ms
@@ -167,92 +247,98 @@ export function renderFrame(ts, state, getErosionFactor, mode) {
 
   lerpParams(dt);
 
-  // Background
-  const bgR = Math.floor(currentParams.bgR);
-  const bgG = Math.floor(currentParams.bgG);
-  const bgB = Math.floor(currentParams.bgB);
-  ctx.fillStyle = `rgb(${bgR},${bgG},${bgB})`;
+  // ── Background ──────────────────────────────────────────────────────────
+  ctx.fillStyle = `rgb(${Math.floor(currentParams.bgR)},${Math.floor(currentParams.bgG)},${Math.floor(currentParams.bgB)})`;
   ctx.fillRect(0, 0, W, H);
 
-  const ef = getErosionFactor(state);
-  const timeSec = ts / 1000;
+  const ef    = getErosionFactor(state);
+  const tSec  = ts / 1000;
 
-  // Domain-warp erosion: noise field controls WHERE erosion bites in
-  // Erosion front advances from top-down as ef increases, but is warped horizontally
-  // Each particle's effective erosion = ef + domain-warped boundary contribution
-
+  // ── Particle Render ─────────────────────────────────────────────────────
   for (let i = 0; i < particles.length; i++) {
     const p = particles[i];
 
-    // ── Domain-warped erosion boundary ──
-    // Noise field displaces the erosion front — looks like fractal fingers eating in
-    const warpX = noise2d(p.nx * 4.5 + 1.0, timeSec * 0.004) * 0.15;
-    const warpY = noise2d(p.ny * 3.5 + 7.0, timeSec * 0.003) * 0.12;
-    const warpedNx = p.nx + warpX;
-    const warpedNy = p.ny + warpY;
+    // ── Structural Cohesion Progress ──────────────────────────────────
+    // 0.0 = structure intact (particle at anchor)
+    // 1.0 = structure failed (particle at failure position)
+    const progress = p.isAmbient ? 0 :
+      Math.max(0, Math.min(1, (ef - p.erodeStart) / p.erodeRange));
 
-    // Erosion probability per-particle: particles near center die later
-    // Combines life fraction with spatial warp + individual decay threshold
-    const spatialErosion = ef * (0.7 + noise2d(warpedNx * 5, warpedNy * 5) * 0.6);
-    const deterioration = Math.max(0, (spatialErosion - p.decayThreshold) * 2.5);
-    if (deterioration >= 1.0) continue; // fully decayed — skip render
+    // ── Position Update ────────────────────────────────────────────────
+    if (p.isAmbient) {
+      // Ambient: slow continuous drift, soft boundary wrap
+      p.ox += p.dx;
+      p.oy += p.dy;
+      if (p.ox < -0.06) p.ox = 1.06; else if (p.ox > 1.06) p.ox = -0.06;
+      if (p.oy < -0.06) p.oy = 1.06; else if (p.oy > 1.06) p.oy = -0.06;
+      p.nx = p.ox;
+      p.ny = p.oy;
+    } else {
+      // ── Structural lerp: anchor → failure position ─────────────────
+      // This is the core of the system:
+      // At ef < erodeStart, progress=0, particle is AT anchor. Form intact.
+      // As ef rises through (erodeStart → erodeStart+erodeRange), particle
+      // moves toward its failure position. Opacity holds until progress=0.65.
+      const targetNx = p.ox + (p.failNx - p.ox) * progress;
+      const targetNy = p.oy + (p.failNy - p.oy) * progress;
 
-    // ── Opacity ──
-    let op = p.baseOp * currentParams.opacity * (1.0 - deterioration);
-    if (op <= 0.002) continue;
+      // Micro-turbulence: noise-driven, NOT sine waves (avoids periodic "breathing" feel)
+      // Scale grows as structure fails — particles become increasingly unstable
+      const nt = tSec * p.phaseSpeed;
+      const turbScale = 0.000085 + progress * 0.000280;
+      const jX = noise2d(p.phaseX + nt,          p.phaseY       ) * turbScale;
+      const jY = noise2d(p.phaseX,          p.phaseY + nt * 0.63) * turbScale * 0.75;
 
-    // ── Irreversible structural collapse ──
-    let driftMod = currentParams.drift;
-    if (state.irreversible && p.irreversibleCluster) {
-      driftMod *= 18.0;
-      op *= 0.4;
+      p.nx = targetNx + jX;
+      p.ny = targetNy + jY;
     }
 
-    // ── Micro-turbulence: noise-driven micro-jitter (Unstable Stillness) ──
-    const nt = timeSec * p.phaseSpeed;
-    const noiseJX = noise2d(p.phaseX + nt, p.phaseY)         * 0.00018 * driftMod;
-    const noiseJY = noise2d(p.phaseX, p.phaseY + nt * 0.7)   * 0.00014 * driftMod;
+    // ── Opacity ────────────────────────────────────────────────────────
+    // CRITICAL DESIGN PRINCIPLE:
+    // The particle holds its opacity while it's MOVING (progress 0 → 0.65).
+    // Only in the final 35% of displacement does opacity fall to zero.
+    // This means: you see the structure MOVING before you see it DISAPPEARING.
+    // The horror is coherence loss, not particle loss.
+    const opFadeStart = 0.65;
+    const opProgress  = Math.max(0, (progress - opFadeStart) / (1 - opFadeStart));
+    // Linear fade in the last 35%: still visible at 65% displaced, gone at 100%
+    let op = p.baseOp * currentParams.opacity * (1 - opProgress);
 
-    // ── Long-timescale directional wander ──
-    p.wander += p.wanderRate;
-    const wanderX = Math.cos(p.wander) * 0.000012 * driftMod;
-    const wanderY = Math.sin(p.wander) * 0.000009 * driftMod;
+    // ── Irreversible Core Collapse ─────────────────────────────────────
+    // After the irreversible moment, the core zones lose their anchor opacity.
+    // Not a dramatic effect — just the center going very quiet, permanently.
+    if (state.irreversible && p.isCoreZone) {
+      op *= 0.22;
+    }
 
-    // ── Erratic burst when deteriorating ──
-    const erratic = deterioration > 0 ? (1.0 + deterioration * 6.0) : 1.0;
+    if (op <= 0.004) continue; // skip invisible particles
 
-    p.nx += (p.dx + noiseJX + wanderX) * erratic;
-    p.ny += (p.dy + noiseJY + wanderY) * erratic;
+    // ── Color ──────────────────────────────────────────────────────────
+    // Near-black base with per-particle warm/cool tonal variation.
+    // Warm particles: slightly elevated red channel (not orange, just dark warm)
+    // Cool particles: slightly elevated blue channel (not blue, just dark cool)
+    // The variation is subtle — all particles read as "dark" — but the mix
+    // creates organic density that doesn't read as "monochrome dots"
+    const base = 36;
+    const tone = p.toneOffset;
+    const r = Math.max(10, Math.min(255, Math.round(base + (tone > 0 ? tone * 0.9 : 0))));
+    const g = Math.max(10, Math.min(255, Math.round(base + Math.abs(tone) * 0.22)));
+    const b = Math.max(10, Math.min(255, Math.round(base + (tone < 0 ? -tone * 0.9 : 0))));
 
-    // ── Soft boundary wrap — particles fold back from the edges ──
-    // Instead of hard wrap, they are gently nudged back, preventing clusters at edge
-    const margin = 0.08;
-    if (p.nx < -margin) p.nx = 1.0 + margin;
-    else if (p.nx > 1.0 + margin) p.nx = -margin;
-    if (p.ny < -margin) p.ny = 1.0 + margin;
-    else if (p.ny > 1.0 + margin) p.ny = -margin;
-
-    // ── Color: near-black with warm/cool tonal shift, tuned per layer ──
-    const base = 38;
-    const r = Math.max(0, Math.min(255, base + (p.toneOffset > 0 ? p.toneOffset : 0)));
-    const g = Math.max(0, Math.min(255, base + Math.abs(p.toneOffset) * 0.3));
-    const b = Math.max(0, Math.min(255, base + (p.toneOffset < 0 ? -p.toneOffset : 0)));
-
-    // ── Render: round dot for organic feel, rect for perf on large count ──
-    const size = p.size;
     const px = p.nx * W;
     const py = p.ny * H;
 
-    if (size >= 2.0) {
-      // Foreground anchor particles: circles
+    ctx.fillStyle = `rgba(${r},${g},${b},${op})`;
+
+    // Render method depends on size:
+    // Large particles (fg anchors) → circles: gives organic feeling, less "pixel grid"
+    // Small particles (dust/mid)   → fast rects: performance critical at 17k particles
+    if (p.size >= 2.0) {
       ctx.beginPath();
-      ctx.arc(px, py, size * 0.5, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(${r},${g},${b},${op})`;
+      ctx.arc(px, py, p.size * 0.5, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      // Background/mid dust: fast rects
-      ctx.fillStyle = `rgba(${r},${g},${b},${op})`;
-      ctx.fillRect(px, py, size, size);
+      ctx.fillRect(px, py, p.size, p.size);
     }
   }
 
