@@ -39,8 +39,9 @@ function bootstrap() {
   
   // Init audio (silently pending user interaction according to spec, but usually this assumes returning users don't need gesture again. Actually, autoplay policy still applies. So we must attach a silent resume listener.)
   initAudio();
-  window.addEventListener('click', startAudio, { once: true });
-  window.addEventListener('keydown', startAudio, { once: true });
+  const _startOnce = () => { startAudio(mode); };
+  window.addEventListener('click', _startOnce, { once: true });
+  window.addEventListener('keydown', _startOnce, { once: true });
   
   scheduleIrreversibleCheck();
   
@@ -99,7 +100,7 @@ function initFirstVisit(dateStr) {
   initCanvas(state, mode);
   
   initAudio();
-  startAudio(); // Gesture just happened on 'Enter'
+  startAudio(mode); // Gesture just happened on 'Enter'
   
   scheduleIrreversibleCheck();
   requestAnimationFrame(loop);
@@ -113,12 +114,15 @@ function scheduleIrreversibleCheck() {
   const delay = (180 + Math.random() * 300) * 1000; // 3-8 min
   
   setTimeout(() => {
-    const timeThreshold = state.activeSeconds >= 14400; // 4hrs
-    const visitThreshold = state.visitCount >= 30;
-    const minVisits = state.visitCount >= 3; // safety floor
-    
+    const timeThreshold = state.activeSeconds >= 14400; // 4hrs total
+    const visitThreshold = state.visitCount >= 30;      // 30 visits
+    const minVisits = state.visitCount >= 3;             // safety floor
+
     if (minVisits && (timeThreshold || visitThreshold)) {
       triggerIrreversible();
+    } else {
+      // Not yet — check again later
+      scheduleIrreversibleCheck();
     }
   }, delay);
 }
